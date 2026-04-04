@@ -60,6 +60,8 @@ class CriterionResult(BaseModel):
 class AuditReport(BaseModel):
     """Final audit report: executive summary, criteria, remediation."""
 
+    repo_url: str = ""
+    overall_score: float = 0.0
     executive_summary: str
     criterion_breakdown: list[CriterionResult]
     remediation_plan: str

@@ -96,7 +96,7 @@ def repo_detective(state: AgentState) -> dict:
         gs = analyze_graph_structure(repo_path)
         evidences.append(
             Evidence(
-                goal="graph orchestration",
+                goal="graph_orchestration",
                 found=gs.has_state_graph and gs.has_add_edge,
                 content=gs.details,
                 location=gs.path,
@@ -205,6 +205,7 @@ def repo_detective(state: AgentState) -> dict:
             pass
         # Judicial nuance (judges.py: distinct persona prompts for Prosecutor, Defense, TechLead)
         try:
+            root = Path(repo_path)
             judges_path = root / "src" / "nodes" / "judges.py"
             if judges_path.exists():
                 from src.tools.repo_tools import _read_snippet
@@ -267,7 +268,7 @@ def doc_detective(state: AgentState) -> dict:
     td = detect_theoretical_depth(context)
     evidences.append(
         Evidence(
-            goal="theoretical depth",
+            goal="theoretical_depth",
             found=td.is_substantive or len(td.terms_found) > 0,
             content="; ".join(td.terms_found) if td.terms_found else None,
             location=context.path,
@@ -285,7 +286,7 @@ def doc_detective(state: AgentState) -> dict:
     path_result = extract_and_verify_paths(context, repo_paths)
     evidences.append(
         Evidence(
-            goal="report accuracy (paths)",
+            goal="report_accuracy",
             found=len(path_result.verified) > 0,
             content=f"mentioned={path_result.mentioned} verified={path_result.verified} hallucinated={path_result.hallucinated}",
             location=context.path,
@@ -324,7 +325,7 @@ def vision_inspector(state: AgentState) -> dict:
         except FileNotFoundError as e:
             evidences.append(
                 Evidence(
-                    goal="diagram architecture",
+                    goal="swarm_visual",
                     found=False,
                     content=None,
                     location=str(pdf_path),
@@ -336,7 +337,7 @@ def vision_inspector(state: AgentState) -> dict:
         except Exception as e:
             evidences.append(
                 Evidence(
-                    goal="diagram architecture",
+                    goal="swarm_visual",
                     found=False,
                     content=None,
                     location=str(pdf_path),
@@ -350,7 +351,7 @@ def vision_inspector(state: AgentState) -> dict:
         if not image_paths:
             evidences.append(
                 Evidence(
-                    goal="diagram architecture",
+                    goal="swarm_visual",
                     found=False,
                     content=None,
                     location=str(pdf_path),
@@ -370,7 +371,7 @@ def vision_inspector(state: AgentState) -> dict:
         )
         evidences.append(
             Evidence(
-                goal="diagram architecture",
+                goal="swarm_visual",
                 found=(best == "StateGraph diagram"),
                 content=f"Classifications: {classifications}; best: {best}",
                 location=str(pdf_path),

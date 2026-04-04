@@ -26,12 +26,24 @@ VERDICT_PASS = "PASS"
 VERDICT_FAIL = "FAIL"
 VERDICT_PARTIAL = "PARTIAL"
 
-# Map verdict to 0–10 score for report display (serializer converts to 1–5)
-VERDICT_SCORE_0_10 = {VERDICT_FAIL: 2.0, VERDICT_PARTIAL: 5.0, VERDICT_PASS: 8.0}
+def _compute_final_score_1_5(verdict: str, weighted_score_0_10: float) -> int:
+    """Map weighted judge score to 1-5, constrained by verdict.
+
+    PASS:    3-5 (reflects judge nuance within passing range)
+    PARTIAL: 2-4 (reflects partial compliance range)
+    FAIL:    1-2 (capped low)
+    """
+    raw_1_5 = max(1, min(5, round((weighted_score_0_10 / 10.0) * 5)))
+    if verdict == VERDICT_PASS:
+        return max(3, raw_1_5)
+    elif verdict == VERDICT_PARTIAL:
+        return max(2, min(4, raw_1_5))
+    else:  # FAIL
+        return min(2, raw_1_5)
 
 SCORE_THRESHOLD_PASS = 7
 SCORE_THRESHOLD_PARTIAL = 4
-VARIANCE_HIGH_THRESHOLD = 3  # max(opinions) - min(opinions) >= this triggers re-eval
+VARIANCE_HIGH_THRESHOLD = 4  # max(opinions) - min(opinions) >= this triggers re-eval
 TECHLED_WEIGHT = 1.5
 PROSECUTOR_WEIGHT = 1.2
 DEFENSE_WEIGHT = 0.9
@@ -53,6 +65,21 @@ SECURITY_VULNERABILITY_PHRASES = (
 # 'no os.system' or 'os.system=False' when discussing compliance with the rubric.
 # These false-positive matches were causing FAIL overrides for safe_tool_engineering
 # even when no actual os.system usage exists.
+
+# Canonical mapping: criterion_id -> list of evidence goal strings that detectives produce.
+# Used by evidence_strong computation and fact_supremacy scoping.
+CRITERION_TO_EVIDENCE_GOALS: dict[str, list[str]] = {
+    "git_forensic_analysis": ["git_forensic_analysis"],
+    "state_management_rigor": ["state_management_rigor"],
+    "graph_orchestration": ["graph_orchestration", "graph orchestration"],
+    "safe_tool_engineering": ["safe_tool_engineering"],
+    "structured_output_enforcement": ["structured_output_enforcement"],
+    "judicial_nuance": ["judicial_nuance"],
+    "chief_justice_synthesis": ["chief_justice_synthesis"],
+    "theoretical_depth": ["theoretical_depth", "theoretical depth"],
+    "report_accuracy": ["report_accuracy", "report accuracy", "report accuracy (paths)"],
+    "swarm_visual": ["swarm_visual", "diagram architecture"],
+}
 
 
 # -----------------------------------------------------------------------------
@@ -80,22 +107,36 @@ def security_override(criterion_id: str, opinions: list[JudicialOpinion], eviden
 
 
 def fact_supremacy(
+    criterion_id: str,
     opinions: list[JudicialOpinion],
     evidences: dict[str, list[Evidence]],
 ) -> tuple[str, str]:
-    """Evidence overrides conflicting opinions. If evidence is clear (high confidence, found), use it."""
-    found_any = False
-    all_fail_evidence = True
+    """Evidence overrides conflicting opinions — scoped to this criterion only.
+
+    Only considers evidence whose goal matches the criterion (via CRITERION_TO_EVIDENCE_GOALS).
+    If no relevant evidence exists, defers to judges.
+    """
+    expected_goals = CRITERION_TO_EVIDENCE_GOALS.get(criterion_id, [criterion_id])
+
+    relevant: list[Evidence] = []
     for _source, items in (evidences or {}).items():
         for e in items:
-            if e.goal and e.found and e.confidence >= 0.6:
-                found_any = True
-                all_fail_evidence = False
+            if not e.goal:
+                continue
+            goal_norm = e.goal.replace("_", " ").lower().strip()
+            if any(goal_norm == eg.replace("_", " ").lower().strip() for eg in expected_goals):
+                relevant.append(e)
+
+    if not relevant:
+        return "", ""  # No relevant evidence; defer to judges
+
+    found_any = any(e.found and e.confidence >= 0.6 for e in relevant)
+    all_fail = all(not e.found for e in relevant)
+
+    if all_fail and opinions:
+        return VERDICT_FAIL, f"Rule of Evidence: detectives found no supporting evidence for '{criterion_id}'; Defense overruled."
     if not found_any and opinions:
-        # No strong evidence; defer to weighted scores
-        return "", ""
-    if all_fail_evidence and opinions:
-        return VERDICT_FAIL, "Rule of Evidence: detectives' evidence does not support criterion; Defense overruled."
+        return "", ""  # Evidence exists but low confidence; defer
     return "", ""
 
 
@@ -147,7 +188,11 @@ def variance_re_evaluation(
         if weighted_score >= pass_thresh:
             if evidence_strong:
                 return VERDICT_PASS, "Dissent among judges, but strong evidence supports pass (fact supremacy)."
-            return VERDICT_PARTIAL, "Dissent among judges; downgraded to PARTIAL despite weighted pass."
+            # Margin-aware: if well above threshold, pass despite dissent
+            margin = weighted_score - pass_thresh
+            if margin >= 1.5:
+                return VERDICT_PASS, "Weighted score significantly above threshold despite dissent."
+            return VERDICT_PARTIAL, "Dissent among judges with narrow margin; downgraded to PARTIAL."
         if weighted_score >= partial_thresh:
             if evidence_strong:
                 return VERDICT_PASS, "Evidence strongly supports criterion despite dissent (fact supremacy)."
@@ -275,13 +320,13 @@ def _synthesize_criterion(
             summary="Rule of Security applied: confirmed security concern overrides effort points; score capped.",
             evidence_refs=refs_sec,
             dimension_name=dimension_name,
-            final_score=VERDICT_SCORE_0_10.get(sec, 2.0),
+            final_score=_compute_final_score_1_5(sec, 2.0),
             dissent_summary=None,
             remediation=remediation_sec,
         )
 
-    # 2) Fact supremacy
-    fact_verdict, fact_summary = fact_supremacy(opinions, evidences)
+    # 2) Fact supremacy (scoped to this criterion's evidence)
+    fact_verdict, fact_summary = fact_supremacy(criterion_id, opinions, evidences)
 
     # 3) Weighted score (functionality_weight)
     weighted = functionality_weight(opinions)
@@ -289,22 +334,17 @@ def _synthesize_criterion(
     # 4) Dissent
     dissent = dissent_requirement(opinions, synthesis_rules)
 
-    # 4b) Compute evidence strength: if all relevant evidence for this criterion
+    # 4b) Compute evidence strength: if relevant evidence for this criterion
     # is found with high confidence, fact supremacy should override dissent.
     evidence_strong = False
-    cid_normalized = criterion_id.replace("_", " ").replace("-", " ").lower().strip()
+    expected_goals = CRITERION_TO_EVIDENCE_GOALS.get(criterion_id, [criterion_id])
     for _source, items in (evidences or {}).items():
         for e in items:
             if not e.goal:
                 continue
-            goal_normalized = e.goal.replace("_", " ").replace("-", " ").lower().strip()
-            # Exact match after normalization
-            if goal_normalized == cid_normalized:
-                if e.found and e.confidence >= 0.8:
-                    evidence_strong = True
-            # Partial match: "report accuracy (paths)" contains "report accuracy"
-            elif cid_normalized in goal_normalized or goal_normalized in cid_normalized:
-                if e.found and e.confidence >= 0.6:
+            goal_norm = e.goal.replace("_", " ").lower().strip()
+            if any(goal_norm == eg.replace("_", " ").lower().strip() for eg in expected_goals):
+                if e.found and e.confidence >= 0.7:
                     evidence_strong = True
 
     # 5) Variance re-evaluation (when no opinions, use fact verdict or FAIL)
@@ -331,16 +371,15 @@ def _synthesize_criterion(
         dimension_description=_dimension_description_for(criterion_id, rubric_dimensions),
     )
 
-    # Verdict score must reflect the synthesis outcome (conflict resolution), not raw weighted average.
-    # So the displayed 1–5 score matches PASS/PARTIAL/FAIL after variance re-evaluation and rules.
-    score_0_10 = VERDICT_SCORE_0_10.get(verdict, 2.0)
+    # Score reflects synthesis outcome using weighted average constrained by verdict.
+    score_1_5 = _compute_final_score_1_5(verdict, weighted)
     return CriterionResult(
         criterion_id=criterion_id,
         verdict=verdict,
         summary=summary or f"Weighted score {weighted:.1f}.",
         evidence_refs=refs,
         dimension_name=dimension_name,
-        final_score=score_0_10,
+        final_score=score_1_5,
         dissent_summary=dissent_summary,
         remediation=remediation,
     )
@@ -351,16 +390,33 @@ def _synthesize_criterion(
 # -----------------------------------------------------------------------------
 
 
-def _build_executive_summary(criterion_results: list[CriterionResult]) -> str:
-    """One paragraph from criterion outcomes."""
+def _build_executive_summary(criterion_results: list[CriterionResult], repo_url: str = "") -> str:
+    """Paragraph summarizing audit outcome with key strengths and gaps."""
     passed = sum(1 for c in criterion_results if c.verdict == VERDICT_PASS)
     partial = sum(1 for c in criterion_results if c.verdict == VERDICT_PARTIAL)
     failed = sum(1 for c in criterion_results if c.verdict == VERDICT_FAIL)
     total = len(criterion_results)
-    return (
-        f"This audit evaluated {total} criterion/criteria: {passed} pass, {partial} partial, {failed} fail. "
-        "See Criterion Breakdown for details. Remediation Plan lists recommended actions."
+
+    strengths = [c.dimension_name or c.criterion_id for c in criterion_results if c.verdict == VERDICT_PASS][:3]
+    gaps = [c.dimension_name or c.criterion_id for c in criterion_results if c.verdict != VERDICT_PASS][:3]
+
+    target = f"**{repo_url}**" if repo_url else "the target repository"
+    summary = f"Audit of {target}: {passed}/{total} criteria passed"
+    if partial:
+        summary += f", {partial} partial"
+    if failed:
+        summary += f", {failed} failed"
+    summary += "."
+    if strengths:
+        summary += f" Key strengths: {', '.join(strengths)}."
+    if gaps:
+        summary += f" Areas needing improvement: {', '.join(gaps)}."
+    summary += (
+        " The Dialectical Bench (Prosecutor, Defense, Tech Lead) provided independent evaluations; "
+        "the Chief Justice resolved conflicts using deterministic rules "
+        "(security override, fact supremacy, functionality weight)."
     )
+    return summary
 
 
 def _build_remediation_plan(criterion_results: list[CriterionResult]) -> str:
@@ -404,10 +460,16 @@ def chief_justice(state: AgentState) -> dict:
             )
         )
 
-    executive_summary = _build_executive_summary(criterion_results)
+    repo_url = state.get("repo_url", "")
+    executive_summary = _build_executive_summary(criterion_results, repo_url=repo_url)
     remediation_plan = _build_remediation_plan(criterion_results)
 
+    scores = [c.final_score for c in criterion_results if c.final_score is not None]
+    overall_score = round(sum(scores) / len(scores), 2) if scores else 0.0
+
     report = AuditReport(
+        repo_url=repo_url,
+        overall_score=overall_score,
         executive_summary=executive_summary,
         criterion_breakdown=criterion_results,
         remediation_plan=remediation_plan,

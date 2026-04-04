@@ -14,18 +14,11 @@ DEFAULT_FILENAME = "audit_report.md"
 
 
 def _compute_final_score(criterion_breakdown: list[CriterionResult]) -> float:
-    """Compute final score: PASS=1, PARTIAL=0.5, FAIL=0; return average 0–1."""
+    """Compute aggregate score as average of criterion final_score values (1-5 scale)."""
     if not criterion_breakdown:
         return 0.0
-    total = 0.0
-    for c in criterion_breakdown:
-        if c.verdict == "PASS":
-            total += 1.0
-        elif c.verdict == "PARTIAL":
-            total += 0.5
-        else:
-            total += 0.0
-    return total / len(criterion_breakdown)
+    scores = [c.final_score for c in criterion_breakdown if c.final_score is not None]
+    return sum(scores) / len(scores) if scores else 0.0
 
 
 def _score_1_to_5(score_0_10: float) -> int:
@@ -60,13 +53,19 @@ def serialize_report_to_markdown(
     for op in opinions:
         by_criterion[op.criterion_id].append(op)
 
-    aggregate_0_1 = _compute_final_score(report.criterion_breakdown)
-    aggregate_1_5 = _score_1_to_5(aggregate_0_1 * 10)  # 0–1 → 0–10 → 1–5
-    pct = round(aggregate_0_1 * 100, 1)
+    # Use report.overall_score when available (already computed by chief_justice)
+    if hasattr(report, "overall_score") and report.overall_score > 0:
+        aggregate_1_5_raw = report.overall_score
+    else:
+        aggregate_1_5_raw = _compute_final_score(report.criterion_breakdown)
+    aggregate_1_5 = max(1, min(5, round(aggregate_1_5_raw)))
+    pct = round((aggregate_1_5_raw / 5.0) * 100, 1) if aggregate_1_5_raw else 0.0
 
     parts: list[str] = []
 
     parts.append("# Audit Report\n\n")
+    if hasattr(report, "repo_url") and report.repo_url:
+        parts.append(f"**Repository**: {report.repo_url}\n\n")
 
     # 1. Executive Summary — overall verdict and aggregate score (1–5 scale)
     parts.append("## Executive Summary\n\n")
@@ -85,10 +84,9 @@ def serialize_report_to_markdown(
         title = c.dimension_name or c.criterion_id.replace("_", " ").title()
         parts.append(f"### {i + 1}. {title}\n\n")
 
-        # Numeric verdict only (score 1–5); no PASS/PARTIAL/FAIL as primary
+        # Numeric verdict (score 1-5); final_score is already on 1-5 scale
         if c.final_score is not None:
-            score_1_5 = _score_1_to_5(c.final_score)
-            parts.append(f"- **Verdict (score)**: {score_1_5}/5\n")
+            parts.append(f"- **Verdict (score)**: {int(c.final_score)}/5\n")
         else:
             parts.append(f"- **Verdict (score)**: —\n")
 

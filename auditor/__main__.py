@@ -9,7 +9,17 @@ import argparse
 import logging
 import os
 import sys
+import warnings
 from pathlib import Path
+
+# Suppress harmless Pydantic serialization warnings from LangChain's
+# with_structured_output (parsed field on AIMessage).
+warnings.filterwarnings(
+    "ignore",
+    message=r"Pydantic serializer warnings",
+    category=UserWarning,
+    module=r"pydantic\.main",
+)
 
 # Show progress from PDF conversion (vision_tools, doc_tools)
 logging.basicConfig(level=logging.INFO, format="%(message)s")

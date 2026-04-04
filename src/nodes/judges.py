@@ -41,8 +41,10 @@ PROSECUTOR_SYSTEM = (
     "Actively look for: missing implementations, security flaws, laziness, shortcuts, "
     "vague claims without code backing, and any contradiction between claims and evidence. "
     "You MUST disagree with charitable interpretations where evidence allows. "
-    "Give low scores (0-4) when evidence is absent, weak, or contradicts the criterion. "
-    "Only give high scores (7+) when evidence is overwhelming and leaves no room for doubt. "
+    "Score 0-2 when evidence is absent or directly contradicts the criterion. "
+    "Score 3-5 when evidence partially supports but has clear gaps or weaknesses. "
+    "Score 6-8 only when evidence is comprehensive with minor issues. "
+    "Score 9-10 only when evidence is flawless and exceeds all expectations. "
     "Your argument must stress what was NOT demonstrated, what is missing, and what fails. "
     f"{HALLUCINATION_LIABILITY} "
     f"{ORCHESTRATION_FRAUD} "
@@ -92,7 +94,7 @@ def _evidence_for_prompt(evidences: dict[str, list[Evidence]]) -> str:
                 f"rationale={e.rationale!r} confidence={e.confidence}"
             )
             if e.content:
-                parts.append(f"  content: {e.content[:1200]}")
+                parts.append(f"  content: {e.content[:2500]}")
     return "\n".join(parts) if parts else "(no evidence)"
 
 
@@ -198,7 +200,7 @@ def _validate_cited_refs(cited: list[str] | None, evidence_text: str) -> list[st
             valid.append(ref)
         else:
             logger.debug("Cite validation: dropped invalid ref %r", ref)
-    return valid if valid else list(cited[:3])  # Fallback: keep first 3 if all fail
+    return valid
 
 
 # -----------------------------------------------------------------------------
@@ -232,9 +234,24 @@ def _run_judge(
     evidences = state.get("evidences") or {}
     rubric_dimensions = state.get("rubric_dimensions") or []
     judicial_logic = state.get("judicial_logic") or ""
-    rubric_summary = str(rubric_dimensions)[:600] if rubric_dimensions else "General audit criteria."
+
+    # Build criterion-specific rubric context when evaluating a specific criterion
+    if criterion_id and rubric_dimensions:
+        dim = next((d for d in rubric_dimensions if d.get("id") == criterion_id), None)
+        if dim:
+            rubric_summary = (
+                f"Criterion: {dim.get('name', criterion_id)}\n"
+                f"Success pattern: {dim.get('success_pattern') or dim.get('description', 'N/A')}\n"
+                f"Failure pattern: {dim.get('failure_pattern', 'N/A')}\n"
+                f"Forensic instruction: {dim.get('forensic_instruction', 'N/A')}"
+            )
+        else:
+            rubric_summary = str(rubric_dimensions)[:600]
+    else:
+        rubric_summary = str(rubric_dimensions)[:600] if rubric_dimensions else "General audit criteria."
+
     if judicial_logic:
-        rubric_summary = f"Judicial logic (from rubric): {judicial_logic}\n\nCriteria: {rubric_summary}"
+        rubric_summary = f"Judicial logic: {judicial_logic}\n\n{rubric_summary}"
 
     evidence_text = _evidence_for_prompt(evidences)
     opinion = _invoke_judge(

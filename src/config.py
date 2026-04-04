@@ -51,18 +51,25 @@ _PROVIDERS: dict[str, tuple[str, ...]] = {
         "DEEPSEEK_API_KEY",
         "https://api.deepseek.com",
     ),
+    "openrouter": (
+        "langchain_openai",
+        "ChatOpenAI",
+        "google/gemini-3-flash-preview",
+        "OPENROUTER_API_KEY",
+        "https://openrouter.ai/api/v1",
+    ),
 }
 
 
 def get_llm(*, temperature: float = 0.2):
     """Return the chat-model selected by ``LLM_PROVIDER`` env var.
 
-    Supported values: ``openai`` (default), ``gemini``, ``deepseek``.
+    Supported values: ``openrouter`` (default), ``openai``, ``gemini``, ``deepseek``.
     Raises ``RuntimeError`` if the required API key is not set.
     """
     import importlib
 
-    provider = os.getenv("LLM_PROVIDER", "openai").lower().strip()
+    provider = os.getenv("LLM_PROVIDER", "openrouter").lower().strip()
     if provider not in _PROVIDERS:
         raise RuntimeError(
             f"Unknown LLM_PROVIDER={provider!r}. "
@@ -99,7 +106,7 @@ def get_structured_output_method() -> str | None:
     DeepSeek rejects ``response_format: json_schema`` but works with
     ``json_mode``. Returns ``None`` for providers that work with the default.
     """
-    provider = os.getenv("LLM_PROVIDER", "openai").lower().strip()
+    provider = os.getenv("LLM_PROVIDER", "openrouter").lower().strip()
     if provider in _JSON_MODE_PROVIDERS:
         return "json_mode"
     return None

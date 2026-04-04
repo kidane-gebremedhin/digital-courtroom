@@ -79,6 +79,9 @@ def context_builder(
                 "id": d.get("id", ""),
                 "name": d.get("name", ""),
                 "description": d.get("success_pattern", "") or d.get("forensic_instruction", ""),
+                "forensic_instruction": d.get("forensic_instruction", ""),
+                "success_pattern": d.get("success_pattern", ""),
+                "failure_pattern": d.get("failure_pattern", ""),
             }
             for d in dimensions
         ]
